@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AI 智能审票工作台</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .scan-line {
+            position: absolute;
+            width: 100%;
+            height: 2px;
+            background: #eab308;
+            box-shadow: 0 0 15px #eab308;
+            top: 0;
+            left: 0;
+            animation: scan 3s linear infinite;
+            display: none;
+        }
+        @keyframes scan {
+            0% { top: 0%; }
+            100% { top: 100%; }
+        }
+        .loading-ring {
+            border: 4px solid #334155;
+            border-top: 4px solid #eab308;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans min-h-screen pb-10">
+
+    <!-- 顶部导航 -->
+    <nav class="bg-slate-900 border-b border-slate-800 p-4 sticky top-0 z-50">
+        <div class="flex justify-between items-center">
+            <h1 class="text-xl font-bold text-yellow-500">⚡ AI 智能审票</h1>
+            <span class="text-[10px] bg-slate-800 px-2 py-1 rounded border border-slate-700">Gemini 2.5 Vision</span>
+        </div>
+    </nav>
+
+    <main class="p-4 space-y-6 max-w-2xl mx-auto">
+        
+        <!-- 拍照/上传区 -->
+        <div class="bg-slate-900 rounded-2xl border-2 border-dashed border-slate-700 p-6 flex flex-col items-center justify-center space-y-4 relative overflow-hidden">
+            <div id="preview-container" class="hidden w-full rounded-lg overflow-hidden relative">
+                <img id="image-preview" class="w-full h-auto object-contain mx-auto">
+                <div id="scan-line" class="scan-line"></div>
+            </div>
+            
+            <div id="upload-placeholder" class="text-center py-10">
+                <div class="text-5xl mb-4 text-slate-600">📸</div>
+                <p class="text-slate-400 text-sm">请拍摄工作票或从相册选择图片</p>
+                <p class="text-slate-500 text-[10px] mt-2">提示：若无法点击，请确保在浏览器中打开本页面</p>
+            </div>
+
+            <div class="flex gap-3 w-full">
+                <!-- 显式声明 capture 属性以更好地触发手机相机 -->
+                <button onclick="document.getElementById('file-input').click()" class="flex-1 bg-yellow-600 hover:bg-yellow-500 text-white font-bold py-3 rounded-xl transition flex items-center justify-center gap-2 shadow-lg active:scale-95">
+                    <span>选择图片 / 拍照</span>
+                </button>
+                <input type="file" id="file-input" accept="image/*" class="hidden" onchange="handleFile(event)">
+            </div>
+        </div>
+
+        <!-- AI 分析按钮 -->
+        <button id="analyze-btn" disabled onclick="startAudit()" class="w-full bg-slate-800 border border-slate-700 text-slate-400 font-bold py-4 rounded-xl transition flex items-center justify-center gap-3 disabled:opacity-50">
+            <span id="btn-text">🚀 开始 AI 视觉分析</span>
+        </button>
+
+        <!-- 结果展示区 -->
+        <div id="result-area" class="hidden space-y-4">
+            <div class="flex items-center gap-2">
+                <div class="h-1 w-2 bg-yellow-500 rounded"></div>
+                <h3 class="text-lg font-bold">审查诊断报告</h3>
+            </div>
+            
+            <div class="grid grid-cols-2 gap-3">
+                <div class="bg-slate-900 p-3 rounded-xl border border-slate-800 text-center">
+                    <div class="text-[10px] text-slate-500 uppercase">识别状态</div>
+                    <div class="text-green-500 text-sm font-bold">解析完成</div>
+                </div>
+                <div class="bg-slate-900 p-3 rounded-xl border border-slate-800 text-center">
+                    <div class="text-[10px] text-slate-500 uppercase">风险等级</div>
+                    <div id="risk-level" class="text-sm font-bold">待判定</div>
+                </div>
+            </div>
+
+            <div id="ai-response" class="bg-slate-900 p-5 rounded-2xl border border-slate-800 text-sm leading-relaxed text-slate-300 min-h-[200px] whitespace-pre-wrap">
+                <!-- AI 内容填充 -->
+            </div>
+            
+            <button onclick="location.reload()" class="w-full py-3 text-slate-500 text-xs hover:text-white transition">
+                清除当前结果并重新检测
+            </button>
+        </div>
+
+        <!-- 加载中遮罩 -->
+        <div id="loading-overlay" class="hidden fixed inset-0 bg-black/90 z-[60] flex flex-col items-center justify-center p-10 text-center">
+            <div class="loading-ring mb-4"></div>
+            <p class="text-yellow-500 font-bold mb-2">AI 正在深度扫描票面逻辑...</p>
+            <p class="text-slate-400 text-xs">正在分析“三种人”签名与安措合规性</p>
+        </div>
+
+    </main>
+
+    <script type="module">
+        // API 密钥由环境自动注入，无需手动填写
+        const apiKey = ""; 
+
+        let base64Image = null;
+
+        // 处理文件选择
+        window.handleFile = (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            // 检查文件大小，避免移动端内存溢出
+            if (file.size > 10 * 1024 * 1024) {
+                alert("图片太大，请拍摄较小的照片");
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                base64Image = e.target.result.split(',')[1];
+                document.getElementById('image-preview').src = e.target.result;
+                document.getElementById('preview-container').classList.remove('hidden');
+                document.getElementById('upload-placeholder').classList.add('hidden');
+                
+                const btn = document.getElementById('analyze-btn');
+                btn.disabled = false;
+                btn.classList.replace('bg-slate-800', 'bg-blue-600');
+                btn.classList.replace('text-slate-400', 'text-white');
+                
+                // 滚动到预览位置
+                document.getElementById('preview-container').scrollIntoView({ behavior: 'smooth' });
+            };
+            reader.onerror = () => alert("读取图片失败，请重试");
+            reader.readAsDataURL(file);
+        };
+
+        // 执行审票逻辑
+        window.startAudit = async () => {
+            if (!base64Image) return;
+
+            const overlay = document.getElementById('loading-overlay');
+            const resultArea = document.getElementById('result-area');
+            const responseBox = document.getElementById('ai-response');
+            const scanLine = document.getElementById('scan-line');
+            const riskLevel = document.getElementById('risk-level');
+
+            overlay.classList.remove('hidden');
+            scanLine.style.display = 'block';
+
+            // 针对电力安全工程师背景优化的 Prompt
+            const prompt = `你是一位资深电力安全监督专家。请阅读图片中的工作票内容，按以下标准执行审计：
+            1. 关键信息校核：提取任务、签发/批准/许可/终结各环节的具体时间。
+            2. 逻辑漏洞识别（严查）：
+               - 时间逻辑：是否存在时间倒置？是否存在仅隔1-2分钟的“瞬时审批”（疑似事后补票）？
+               - 安措有效性：是否缺失“验电”、“挂接地线”等强制性保命措施？
+               - 角色合规性：签发人、许可人、负责人是否符合独立性要求？
+            3. 风险判定：请以严谨的公文风格列出所有发现的问题，并给出明确结论。`;
+
+            // 指数退避重试逻辑
+            async function fetchWithRetry(url, options, retries = 5, delay = 1000) {
+                for (let i = 0; i < retries; i++) {
+                    try {
+                        const response = await fetch(url, options);
+                        if (response.ok) return await response.json();
+                    } catch (e) {
+                        if (i === retries - 1) throw e;
+                    }
+                    await new Promise(res => setTimeout(res, delay));
+                    delay *= 2;
+                }
+            }
+
+            try {
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+                const result = await fetchWithRetry(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{
+                            parts: [
+                                { text: prompt },
+                                { inlineData: { mimeType: "image/png", data: base64Image } }
+                            ]
+                        }]
+                    })
+                });
+
+                const text = result.candidates?.[0]?.content?.parts?.[0]?.text || "分析失败，请确保票面清晰并重试。";
+
+                overlay.classList.add('hidden');
+                resultArea.classList.remove('hidden');
+                scanLine.style.display = 'none';
+                responseBox.innerText = text;
+
+                // 智能判定风险等级
+                if (text.includes("违章") || text.includes("风险") || text.includes("错误") || text.includes("漏洞")) {
+                    riskLevel.innerText = "🚨 存在违章隐患";
+                    riskLevel.className = "text-sm font-bold text-red-500";
+                } else {
+                    riskLevel.innerText = "✅ 逻辑基本合规";
+                    riskLevel.className = "text-sm font-bold text-green-500";
+                }
+                
+                resultArea.scrollIntoView({ behavior: 'smooth' });
+
+            } catch (error) {
+                console.error(error);
+                overlay.classList.add('hidden');
+                alert("网络连接超时或 API 响应错误，请检查网络后再试。");
+            }
+        };
+    </script>
+</body>
+</html>
