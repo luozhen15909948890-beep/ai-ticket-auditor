@@ -44,7 +44,10 @@
                 <h1 class="text-xl font-bold text-yellow-500">⚡ AI 智能审票</h1>
                 <div class="pro-badge mt-1 text-center">依据：集团安规2023版</div>
             </div>
-            <span class="text-[10px] bg-slate-800 px-2 py-1 rounded border border-slate-700 uppercase">Gemini 2.5 Multi-Vision</span>
+            <div class="flex items-center gap-2">
+                <span class="text-[10px] bg-slate-800 px-2 py-1 rounded border border-slate-700 uppercase">Gemini 2.5 Multi-Vision</span>
+                <button onclick="clearApiKey()" class="text-[10px] bg-slate-800 px-2 py-1 rounded border border-slate-700 hover:bg-slate-700" title="清除本机保存的 API Key">重置 Key</button>
+            </div>
         </div>
     </nav>
 
@@ -113,7 +116,30 @@
     </main>
 
     <script type="module">
-        const apiKey = "AIzaSyA2hCud8bKrEAbNU0_pGHw5eM3sKUekKp8"; 
+        // SECURITY: The API key must never be hardcoded in client-side source.
+        // A key committed to a public repo is permanently leaked (git history, forks, mirrors).
+        // Users provide their own Gemini API key at runtime; it is kept only in this
+        // browser's localStorage. For production deployments, proxy calls through a
+        // server-side endpoint so the key is never exposed to the client.
+        const API_KEY_STORAGE = 'gemini_api_key';
+
+        const getApiKey = () => {
+            let key = localStorage.getItem(API_KEY_STORAGE);
+            if (!key) {
+                key = prompt("请输入您的 Google Gemini API Key（仅保存在本机浏览器中）:");
+                if (key) {
+                    key = key.trim();
+                    localStorage.setItem(API_KEY_STORAGE, key);
+                }
+            }
+            return key;
+        };
+
+        window.clearApiKey = () => {
+            localStorage.removeItem(API_KEY_STORAGE);
+            alert("已清除本机保存的 API Key。");
+        };
+
         let imageList = [];
 
         // 核心：图片压缩函数
@@ -218,6 +244,13 @@
 
         window.startAudit = async () => {
             if (imageList.length === 0) return;
+
+            const apiKey = getApiKey();
+            if (!apiKey) {
+                alert("未配置 API Key，无法进行分析。");
+                return;
+            }
+
             const overlay = document.getElementById('loading-overlay');
             const resultArea = document.getElementById('result-area');
             const responseBox = document.getElementById('ai-response');
