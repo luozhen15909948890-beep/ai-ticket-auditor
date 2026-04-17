@@ -116,42 +116,144 @@
         const apiKey = "AIzaSyA2hCud8bKrEAbNU0_pGHw5eM3sKUekKp8"; 
         let imageList = [];
 
+        // 压缩参数
+        const MAX_SIDE = 1600;                 // 最大边长，保证 OCR 清晰度同时降低体积
+        const JPEG_QUALITY = 0.82;             // JPEG 质量（兼顾清晰度与体积）
+        const WEBP_QUALITY = 0.82;             // WebP 质量（若浏览器支持则优先使用）
+        const SKIP_RECOMPRESS_BYTES = 400 * 1024; // 文件已很小时跳过重编码
+        const IMAGE_LOAD_TIMEOUT_MS = 20000;   // 单张图片解码超时
+
+        // 动态检测 WebP 编码支持（只检测一次）
+        const supportsWebpEncoding = (() => {
+            try {
+                const c = document.createElement('canvas');
+                c.width = 1;
+                c.height = 1;
+                return c.toDataURL('image/webp').startsWith('data:image/webp');
+            } catch (_) {
+                return false;
+            }
+        })();
+
+        // 将 Blob 读为 data URL
+        const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(new Error('无法读取文件内容（可能已损坏）'));
+            reader.onabort = () => reject(new Error('读取文件被中断'));
+            reader.readAsDataURL(blob);
+        });
+
+        // 使用 object URL 加载图片（比 data URL 更省内存），并处理超时/解码失败
+        const loadImage = (file) => new Promise((resolve, reject) => {
+            const objectUrl = URL.createObjectURL(file);
+            const img = new Image();
+            img.decoding = 'async';
+            const timeoutId = setTimeout(() => {
+                URL.revokeObjectURL(objectUrl);
+                reject(new Error('图片解码超时，可能文件已损坏或格式不支持'));
+            }, IMAGE_LOAD_TIMEOUT_MS);
+            img.onload = () => {
+                clearTimeout(timeoutId);
+                if (!img.naturalWidth || !img.naturalHeight) {
+                    URL.revokeObjectURL(objectUrl);
+                    reject(new Error('图片尺寸无效（可能文件已损坏）'));
+                    return;
+                }
+                resolve({ img, objectUrl });
+            };
+            img.onerror = () => {
+                clearTimeout(timeoutId);
+                URL.revokeObjectURL(objectUrl);
+                reject(new Error('无法解码图片，可能为损坏文件或浏览器不支持的格式（如 HEIC）'));
+            };
+            img.src = objectUrl;
+        });
+
         // 核心：图片压缩函数
-        const compressImage = (file) => {
-            return new Promise((resolve) => {
-                const reader = new FileReader();
-                reader.readAsDataURL(file);
-                reader.onload = (event) => {
-                    const img = new Image();
-                    img.src = event.target.result;
-                    img.onload = () => {
-                        const canvas = document.createElement('canvas');
-                        let width = img.width;
-                        let height = img.height;
-                        
-                        // 最大宽度限制在 1600px 左右，保证 OCR 清晰度同时降低体积
-                        const maxSide = 1600;
-                        if (width > maxSide || height > maxSide) {
-                            if (width > height) {
-                                height = Math.floor((height * maxSide) / width);
-                                width = maxSide;
-                            } else {
-                                width = Math.floor((width * maxSide) / height);
-                                height = maxSide;
-                            }
-                        }
-                        
-                        canvas.width = width;
-                        canvas.height = height;
-                        const ctx = canvas.getContext('2d');
-                        ctx.drawImage(img, 0, 0, width, height);
-                        
-                        // 导出为 0.7 质量的 jpeg
-                        const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
-                        resolve(dataUrl);
-                    };
-                };
-            });
+        const compressImage = async (file) => {
+            // 基础校验
+            if (!file || !(file instanceof Blob)) {
+                throw new Error('无效的文件对象');
+            }
+            if (file.size === 0) {
+                throw new Error('文件为空');
+            }
+            if (file.type && !file.type.startsWith('image/')) {
+                throw new Error(`不支持的文件类型：${file.type || '未知'}`);
+            }
+
+            // 动图 GIF / 矢量 SVG 保留原格式，仅在体积允许时直接透传（避免丢帧或栅格化）
+            if (file.type === 'image/gif' || file.type === 'image/svg+xml') {
+                return await blobToDataUrl(file);
+            }
+
+            // 小文件直接透传，节省 CPU 并避免质量损失
+            if (file.size <= SKIP_RECOMPRESS_BYTES) {
+                return await blobToDataUrl(file);
+            }
+
+            const { img, objectUrl } = await loadImage(file);
+            try {
+                let { naturalWidth: width, naturalHeight: height } = img;
+
+                // 按最长边等比缩放
+                if (width > MAX_SIDE || height > MAX_SIDE) {
+                    const scale = MAX_SIDE / Math.max(width, height);
+                    width = Math.max(1, Math.round(width * scale));
+                    height = Math.max(1, Math.round(height * scale));
+                }
+
+                const canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    throw new Error('浏览器不支持 Canvas 绘图');
+                }
+
+                // 含透明通道的 PNG 保留 PNG 输出；否则优先 WebP，其次 JPEG
+                const hasAlpha = file.type === 'image/png';
+                if (!hasAlpha) {
+                    // 为 JPEG/WebP 输出填充白底，避免透明区变黑
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, width, height);
+                }
+                ctx.drawImage(img, 0, 0, width, height);
+
+                let mimeType;
+                let quality;
+                if (hasAlpha) {
+                    mimeType = 'image/png';
+                    quality = undefined;
+                } else if (supportsWebpEncoding) {
+                    mimeType = 'image/webp';
+                    quality = WEBP_QUALITY;
+                } else {
+                    mimeType = 'image/jpeg';
+                    quality = JPEG_QUALITY;
+                }
+
+                const dataUrl = canvas.toDataURL(mimeType, quality);
+                if (!dataUrl || !dataUrl.startsWith('data:')) {
+                    throw new Error('导出图片失败');
+                }
+
+                // 若压缩后反而更大（罕见，常见于已高压缩的小图），则回退到原文件
+                const approxCompressedBytes = Math.floor((dataUrl.length - dataUrl.indexOf(',') - 1) * 0.75);
+                if (approxCompressedBytes >= file.size) {
+                    return await blobToDataUrl(file);
+                }
+                return dataUrl;
+            } finally {
+                URL.revokeObjectURL(objectUrl);
+            }
+        };
+
+        // 从 data URL 推断 MIME 类型（默认 jpeg 以兼容旧逻辑）
+        const getMimeFromDataUrl = (dataUrl) => {
+            const match = /^data:([^;,]+)[;,]/.exec(dataUrl || '');
+            return match ? match[1] : 'image/jpeg';
         };
 
         window.handleFiles = async (event) => {
@@ -169,13 +271,17 @@
             grid.classList.remove('hidden');
             placeholder.classList.add('hidden');
 
+            const failures = [];
             for (const file of files) {
                 try {
                     const compressedDataUrl = await compressImage(file);
-                    const base64 = compressedDataUrl.split(',')[1];
+                    const commaIdx = compressedDataUrl.indexOf(',');
+                    if (commaIdx < 0) throw new Error('压缩结果格式异常');
+                    const base64 = compressedDataUrl.slice(commaIdx + 1);
+                    const mimeType = getMimeFromDataUrl(compressedDataUrl);
                     const id = Date.now() + Math.random();
                     
-                    imageList.push({ id, base64 });
+                    imageList.push({ id, base64, mimeType });
                     
                     const card = document.createElement('div');
                     card.className = 'img-card';
@@ -184,7 +290,8 @@
                         <div class="remove-btn" onclick="removeImage(${id})">×</div>`;
                     grid.appendChild(card);
                 } catch (err) {
-                    console.error("压缩失败", err);
+                    console.error("压缩失败", file && file.name, err);
+                    failures.push({ name: (file && file.name) || '未知文件', reason: err && err.message ? err.message : '未知错误' });
                 }
             }
             
@@ -192,6 +299,11 @@
             loadingOverlay.classList.add('hidden');
             loadingText.innerText = "正在检索集团安规2023版标准...";
             event.target.value = '';
+
+            if (failures.length > 0) {
+                const detail = failures.map(f => `· ${f.name}：${f.reason}`).join('\n');
+                alert(`有 ${failures.length} 张图片无法处理，已跳过：\n${detail}`);
+            }
         };
 
         window.removeImage = (id) => {
@@ -228,7 +340,7 @@
             scanLine.style.display = 'block';
 
             const imageParts = imageList.map(img => ({
-                inlineData: { mimeType: "image/jpeg", data: img.base64 }
+                inlineData: { mimeType: img.mimeType || "image/jpeg", data: img.base64 }
             }));
 
             const prompt = `你现在是一位深耕国家电投集团的资深安环专家，请根据上传的《国家电力投资集团有限公司电力安全工作规程（风电场和光伏发电站部分）2023版》对附件中的多张工作票图片进行严格审计。
