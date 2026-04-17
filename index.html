@@ -113,7 +113,26 @@
     </main>
 
     <script type="module">
-        const apiKey = "AIzaSyA2hCud8bKrEAbNU0_pGHw5eM3sKUekKp8"; 
+        // SECURITY: Do NOT hardcode API keys in client-side code. They become
+        // visible to anyone who views the page source and can be abused.
+        // The key is read from localStorage; the user is prompted for it on
+        // first use. For a production deployment, proxy requests through a
+        // backend that holds the key server-side instead.
+        const API_KEY_STORAGE = "gemini_api_key";
+        const getApiKey = () => {
+            let key = localStorage.getItem(API_KEY_STORAGE);
+            if (!key) {
+                key = window.prompt(
+                    "请输入您的 Google Gemini API Key\n" +
+                    "(密钥仅保存在本机 localStorage，不会上传至任何服务器)"
+                );
+                if (key) {
+                    key = key.trim();
+                    localStorage.setItem(API_KEY_STORAGE, key);
+                }
+            }
+            return key;
+        };
         let imageList = [];
 
         // 核心：图片压缩函数
@@ -218,6 +237,11 @@
 
         window.startAudit = async () => {
             if (imageList.length === 0) return;
+            const apiKey = getApiKey();
+            if (!apiKey) {
+                alert("未配置 API Key，无法发起审计请求。");
+                return;
+            }
             const overlay = document.getElementById('loading-overlay');
             const resultArea = document.getElementById('result-area');
             const responseBox = document.getElementById('ai-response');
